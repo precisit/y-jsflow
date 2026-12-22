@@ -116,6 +116,43 @@ test('a leave: destroy() removes my cursor at the others at once, well before th
   b.doc.destroy(); done(a);
 });
 
+test('jsflow-sdk 1.2: a peer down with why \'left\' (a closed tab, told by the service) drops its cursor at once; \'lost\' is held', async () => {
+  const hub = new Hub({ delayMs: [1, 3] });
+  const a = peer(hub, { leaveHoldMs: 10000 }), b = peer(hub), c = peer(hub);
+  b.p.awareness.setLocalStateField('user', { name: 'B' }); c.p.awareness.setLocalStateField('user', { name: 'C' });
+  await until(() => a.p.awareness.states.get(b.doc.clientID)?.user?.name === 'B' && a.p.awareness.states.get(c.doc.clientID)?.user?.name === 'C', 3000, 'cursors at A');
+  const t0 = Date.now();
+  a.room._emit('peer', b.room.id, false, { why: 'left' });
+  a.room._emit('peer', c.room.id, false, { why: 'lost' });
+  await until(() => !a.p.awareness.states.has(b.doc.clientID), 1000, 'B removed at once');
+  assert.ok(Date.now() - t0 < 500);
+  assert.equal(a.p.awareness.states.get(c.doc.clientID)?.user?.name, 'C', 'a lost peer is held');
+  // a 'left' that comes while a hold is already running ends it at once too
+  a.room._emit('peer', c.room.id, false, { why: 'left' });
+  await until(() => !a.p.awareness.states.has(c.doc.clientID), 1000, 'C removed');
+  done(a, b, c);
+});
+
+test('jsflow-sdk 1.2: the hold counts from the loss (leaveHoldMs minus info.unreachableMs), never below 0; without the field (1.1) from the event', async () => {
+  const hub = new Hub({ delayMs: [1, 3] });
+  const a = peer(hub, { leaveHoldMs: 1000 }), b = peer(hub), c = peer(hub), d = peer(hub);
+  for (const [x, n] of [[b, 'B'], [c, 'C'], [d, 'D']]) x.p.awareness.setLocalStateField('user', { name: n });
+  const at = (x) => a.p.awareness.states.has(x.doc.clientID);
+  await until(() => at(b) && at(c) && at(d), 3000, 'cursors at A');
+  const t0 = Date.now();
+  a.room._emit('peer', b.room.id, false, { why: 'lost', unreachableMs: 700 });    // 300 ms left of A's 1000
+  a.room._emit('peer', c.room.id, false, { why: 'lost', unreachableMs: 2000 });   // past it: at once
+  a.room._emit('peer', d.room.id, false, undefined);                              // jsflow-sdk 1.1: no info
+  await until(() => !at(c), 200, 'C at once');
+  await until(() => !at(b), 1000, 'B after about 300 ms');
+  const tb = Date.now() - t0;
+  assert.ok(tb >= 250 && tb < 700, `B after ${tb} ms`);
+  assert.ok(at(d), 'D held the full leaveHoldMs');
+  await until(() => !at(d), 2000, 'D after 1000 ms');
+  assert.ok(Date.now() - t0 >= 950);
+  done(a, b, c, d);
+});
+
 test('a cursor survives a short absence (a hidden page that comes back) and goes after a long one', async () => {
   const hub = new Hub({ delayMs: [1, 3] });
   const a = peer(hub, { leaveHoldMs: 300 }), b = peer(hub);
@@ -282,6 +319,55 @@ test('a peer that never answers is skipped: the joiner asks the next one', async
   await until(() => b.p.synced, 2000, 'b synced past the silent peer');
   await until(() => same([a.doc, b.doc]), 2000, 'b has a\'s text');
   done(a, b); silent.drop();
+});
+
+// 2026-12-21, sdk 4: a peer that was asked while it was syncing itself answered with a step 2, and the asker was synced on it
+test('people who open a document together, linked to each other first: each is synced only with the document, so a template seeded into an empty one is never added', async () => {
+  for (const n of [2, 5]) for (const seed of [1, 2, 3]) {
+    const hub = new Hub({ delayMs: [2, 12], seed });
+    const c = peer(hub); c.text.insert(0, 'THE DOCUMENT'); await until(() => c.p.synced, 1000, 'the holder');
+    const rooms = Array.from({ length: n }, () => hub.join());
+    for (const r of rooms) r.path = (p) => (p === c.room.id ? 'relay' : 'direct');      // each asks the others first
+    const seen = [], joiners = rooms.map((room) => { const doc = new Y.Doc(), p = track(new JsflowProvider(room, doc, { ...FAST, syncTimeoutMs: 1000 })), t0 = Date.now();
+      p.on('synced', () => { const t = doc.getText('t'); seen.push([t.toString(), Date.now() - t0]); if (!t.length) t.insert(0, '[template]'); }); return { p, doc }; });
+    await until(() => joiners.every((j) => j.p.synced), 3000, 'all synced');
+    assert.deepEqual(seen.map((x) => x[0]), Array(n).fill('THE DOCUMENT'));
+    assert.ok(seen.every((x) => x[1] < 900), `asked on at once, no wait: ${seen.map((x) => x[1])} ms`);
+    await sleep(50); assert.equal(c.text.toString(), 'THE DOCUMENT');
+    done(c, ...joiners);
+  }
+});
+
+test('a joiner linked only to one that is still downloading a large document waits for it, past syncTimeoutMs, and gets it when that one has it', async () => {
+  const hub = new Hub({ delayMs: [20, 20] });
+  const c = peer(hub); await until(() => c.p.synced, 1000, 'the holder');
+  c.text.insert(0, 'x'.repeat(1_400_000));                                         // 22 parts, 20 ms each: longer than syncTimeoutMs
+  const b = peer(hub, { syncTimeoutMs: 150 });
+  await sleep(100);
+  const room = hub.join(); room.peers = () => (hub.rooms.has(b.room.id) ? [b.room.id] : []);
+  const doc = new Y.Doc(), a = track(new JsflowProvider(room, doc, { ...FAST, syncTimeoutMs: 150 }));
+  let len = null; a.on('synced', () => { len = doc.getText('t').length; });
+  await until(() => a.synced, 6000, 'a synced');
+  assert.equal(len, 1_400_000);
+  a.destroy(); doc.destroy(); done(b, c);
+});
+
+test('people opening a new, empty document together are synced after one syncTimeoutMs, however many they are (alone: the same)', async () => {
+  for (const n of [2, 6]) {
+    const hub = new Hub({ delayMs: [2, 12] }), t0 = Date.now(), ps = Array.from({ length: n }, () => peer(hub, { syncTimeoutMs: 300 }));
+    await until(() => ps.every((x) => x.p.synced), 3000, 'all synced');
+    assert.ok(Date.now() - t0 >= 290 && Date.now() - t0 < 550, `${n} people: ${Date.now() - t0} ms`);
+    done(...ps);
+  }
+});
+
+test('people who keep arriving in a new, empty document do not put off synced: each newcomer is asked, but the wait does not start over', async () => {
+  const hub = new Hub({ delayMs: [2, 6] }), first = peer(hub, { syncTimeoutMs: 400 }), t0 = Date.now(), ps = [first];
+  let at = null; first.p.on('synced', () => { at = Date.now() - t0; });
+  for (let i = 0; i < 12; i++) { await sleep(100); ps.push(peer(hub, { syncTimeoutMs: 400 })); }
+  await until(() => at !== null, 3000, 'the first one synced');
+  assert.ok(at < 700, `synced after ${at} ms, with a newcomer every 100 ms`);
+  done(...ps);
 });
 
 test('destroy() detaches every listener; a garbage message is dropped, not thrown', async () => {

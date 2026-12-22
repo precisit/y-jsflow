@@ -11,6 +11,11 @@
 // Late joiner: asks one peer (direct before relay before mesh), the next after syncTimeoutMs without a part of its
 // answer (a large document arrives in parts, for many seconds over a relay). A synced peer sends
 // its step 1 to every peer that comes up, so a newcomer's own edits flow back without a full exchange both ways.
+// A peer that is itself still syncing answers a step 1 with an update (what it has), never a step 2, which would say
+// "this is the document" (review 2026-12-21, sdk 4: two people opening a document together were each `synced`, empty),
+// and an empty update after it. Those go reliably, and nothing else that small does, so the asker knows to go on to the
+// next peer. If every peer it can reach is syncing, it waits: until one of them has more than it does (that one sends
+// its step 1 once synced, and is asked again), or for syncTimeoutMs with no sign of progress: nobody here has the document.
 // Repair: an update that leaves Yjs with pending structs (one before it was lost) asks its sender at once; every
 // resyncMs each peer sends step 1 to one random peer (lost deletions, a lost last update).
 // Awareness: each peer sends only its own state, so a peer's entries are known exactly and removed leaveHoldMs
@@ -22,6 +27,7 @@ import { encodeAwarenessUpdate, applyAwarenessUpdate, removeAwarenessStates, Awa
 const MAX_DATAGRAM = 1052, MAX_RELIABLE = 65536;   // jsflow-sdk 1.x (jsflow.d.ts); the SDK is not imported
 const STEP1 = 0x11, STEP2 = 0x12, UPDATE = 0x13, AWARENESS = 0x14, PART = 0x15;
 const PART_HEAD = 10, PART_BYTES = MAX_RELIABLE - PART_HEAD;
+const NOTHING = new Uint8Array([0, 0]);            // a Yjs update with no structs and no deletions
 const RANK = { direct: 0, relay: 1, mesh: 2 };
 
 const frame = (kind, body) => { const b = new Uint8Array(body.length + 1); b[0] = kind; b.set(body, 1); return b; };
@@ -55,6 +61,9 @@ export class JsflowProvider {
     this._lastGapAsk = new Map();  // peer -> ms
     this._greeted = new Set();     // peers I sent step 1 to since they came up: they send me what I lack
     this._owed = new Set();        // peers whose step 1 came while I was syncing: my step 1 goes to them once synced
+    this._syncing = new Set();     // peers that answered that they are still syncing themselves
+    this._giveUpAt = null;         // when the wait for them ends: set at the first, moved only by a sign of progress
+    this._toldAt = 0;              // when I last told the owed that my own answer is still coming in
     this._destroyed = false;
     this._away = false;            // the room said 'away' (BYE on hide) and is not connected again yet
 
@@ -64,8 +73,15 @@ export class JsflowProvider {
       const mine = [...added, ...updated, ...removed].filter((c) => c === this.doc.clientID);
       if (mine.length) this._sendAwareness(null);
     };
-    this._onMessage = (from, data, info) => { if (info.channel === this.channel && data.length) this._receive(from, data); };
-    this._onPeer = (peer, up) => up ? this._peerUp(peer) : this._peerDown(peer);
+    this._onMessage = (from, data, info) => { if (info.channel === this.channel && data.length) this._receive(from, data, info); };
+    // jsflow-sdk 1.2 says why a peer went down (info.why 'left': it left the room): then nothing is held. On a loss
+    // it says how long the peer had already been out of reach (info.unreachableMs, the SDK's own hold): the hold
+    // here counts from the loss, not from the event (earlier SDKs: from the event)
+    this._onPeer = (peer, up, info) => {
+      if (up) return this._peerUp(peer);
+      const out = typeof info?.unreachableMs === 'number' ? info.unreachableMs : 0;
+      this._peerDown(peer, info?.why === 'left', out);
+    };
     this._onState = (s) => {
       if (s === 'away') this._away = true;
       if (s === 'connected') {
@@ -103,7 +119,7 @@ export class JsflowProvider {
     this.awareness.off('update', this._onAwareness);
     this.room.off('message', this._onMessage).off('peer', this._onPeer).off('state', this._onState);
     for (const t of this._timers) clearTimeout(t);
-    this._timers.clear(); this._holds.clear(); this._parts.clear(); this._queues.clear(); this._greeted.clear(); this._owed.clear();
+    this._timers.clear(); this._holds.clear(); this._parts.clear(); this._queues.clear(); this._greeted.clear(); this._owed.clear(); this._syncing.clear();
   }
 
   _later(ms, f) { const t = setTimeout(() => { this._timers.delete(t); if (!this._destroyed) f(); }, ms); this._timers.add(t); return t; }
@@ -113,8 +129,8 @@ export class JsflowProvider {
     if (this.synced) return;
     this.synced = true; this._cancel(this._asking); this._asking = null; this._alone = false;
     const peers = new Set(this.room.peers());
-    for (const p of this._owed) if (peers.has(p) && !this._greeted.has(p)) this._sendStep1(p);
-    this._owed.clear();
+    for (const p of this._owed) if (peers.has(p)) this._sendStep1(p);   // also: "I have it now, ask me again"
+    this._owed.clear(); this._syncing.clear();
     this._emit('synced', true);
   }
 
@@ -134,6 +150,11 @@ export class JsflowProvider {
       return;
     }
     let next = peers.find((p) => !this._asked.has(p));
+    if (next === undefined && peers.some((p) => this._syncing.has(p))) {   // those left are syncing too: wait for one of them
+      this._alone = true; this._giveUpAt ??= Date.now() + this.syncTimeoutMs;       // a newcomer, asked meanwhile, does not start it over
+      this._asking = this._later(Math.max(0, this._giveUpAt - Date.now()), () => { this._asking = null; this._alone = false; this._setSynced(); });
+      return;
+    }
     if (next === undefined) {                              // every reachable peer asked, none answered: no provider there
       this._setSynced();                                   // to sync with now (a late answer still applies)
       return;
@@ -151,19 +172,28 @@ export class JsflowProvider {
 
   // a peer is reachable now: if only the alone wait is pending, ask at once (join() resolves before the first link, so
   // a joiner usually starts alone; waiting out syncTimeoutMs would delay every join's synced by that much)
-  _askNow() {
+  _askNow(next = false) {
     if (this.synced || this._destroyed) return;
-    if (this._alone) { this._cancel(this._asking); this._asking = null; this._alone = false; }
+    if (this._alone || next) { this._cancel(this._asking); this._asking = null; this._alone = false; }
     this._ask();
+  }
+
+  // while a large answer comes in: those waiting for me hear, at most once a second, that it does
+  _tellOwed() {
+    const t = Date.now(), peers = this.room.peers();
+    if (t - this._toldAt < Math.min(1000, this.syncTimeoutMs / 3)) return;
+    this._toldAt = t;
+    for (const p of this._owed) if (peers.includes(p)) this._reliable(p, UPDATE, NOTHING);
   }
 
   _sendStep1(peer) { this._greeted.add(peer); this._reliable(peer, STEP1, Y.encodeStateVector(this.doc)); }
 
+  // (once synced: until then _ask decides whom to ask, and an answer to this would look like one to it)
   _scheduleResync() {
     const ms = this.resyncMs * (0.8 + 0.4 * Math.random());
     this._later(ms, () => {
       const peers = this.room.peers();
-      if (peers.length) this._sendStep1(peers[Math.floor(Math.random() * peers.length)]);
+      if (this.synced && peers.length) this._sendStep1(peers[Math.floor(Math.random() * peers.length)]);
       this._scheduleResync();
     });
   }
@@ -177,17 +207,19 @@ export class JsflowProvider {
     else if (!initial) this._askNow();
   }
 
-  _peerDown(peer) {
+  _peerDown(peer, left = false, outMs = 0) {
     // the asked peer went away while answering (a dropped link): ask it again if it comes back, rather than count it
     // as a peer that never answers (and be 'synced' without its document)
     if (!this.synced && peer === this._askedPeer && this._answering) this._asked.delete(peer);
-    if (this._holds.has(peer)) return;
+    if (this._holds.has(peer) && !left) return;
+    this._cancel(this._holds.get(peer));
     // Unreachable is not gone: a link that drops for a moment (a relay over its bandwidth cap, a hidden phone page)
     // comes back, and the SDK keeps its reliable stream meanwhile. So for leaveHoldMs the peer keeps what is queued
     // for it, a message arriving in parts and its cursor; a large document is not started over at every blip.
-    this._holds.set(peer, this._later(this.leaveHoldMs, () => {
+    // (counted from the loss: the SDK may have held the peer for outMs already)
+    this._holds.set(peer, this._later(left ? 0 : Math.max(0, this.leaveHoldMs - outMs), () => {
       this._holds.delete(peer);
-      this._queues.delete(peer); this._greeted.delete(peer); this._owed.delete(peer);
+      this._queues.delete(peer); this._greeted.delete(peer); this._owed.delete(peer); this._syncing.delete(peer);
       for (const k of this._parts.keys()) if (k.startsWith(`${peer}:`)) this._parts.delete(k);
       // its entries go, and so do their clocks: y-protocols keeps a removed client's clock and takes only a higher
       // one, so the peer coming back (resending its state at the same clock) would be ignored until its next change.
@@ -254,10 +286,25 @@ export class JsflowProvider {
   }
 
   // ---- receiving ----
-  _receive(from, data) {
+  _receive(from, data, info) {
     const kind = data[0];
     if (kind === PART) return this._part(from, data);
     this._handle(from, kind, data.subarray(1));
+    if (kind === UPDATE && info.reliable && data.length === 1 + NOTHING.length && !this.synced) this._peerSyncing(from);
+  }
+
+  // does a state vector know more than my document?
+  _lacks(sv) {
+    const mine = Y.decodeStateVector(Y.encodeStateVector(this.doc));
+    for (const [client, clock] of Y.decodeStateVector(sv)) if (clock > (mine.get(client) ?? 0)) return true;
+    return false;
+  }
+
+  // `from` was asked and is still syncing itself: ask the next peer now, or wait on
+  _peerSyncing(from) {
+    if (this._syncing.has(from)) this._giveUpAt = Date.now() + this.syncTimeoutMs;   // said so before: its document is coming in
+    this._syncing.add(from);
+    if (this._alone || (from === this._askedPeer && !this._answering)) this._askNow(true);
   }
 
   _part(from, m) {
@@ -268,7 +315,7 @@ export class JsflowProvider {
     if (!p) { if (index !== 0) return; this._parts.set(key, (p = { kind, count, chunks: [] })); }
     if (index !== p.chunks.length || count !== p.count) { this._parts.delete(key); return; }   // reliable is in order: anything else is a restart
     p.chunks.push(m.slice(PART_HEAD));
-    if (p.kind === STEP2 && !this.synced && from === this._askedPeer && this._asking && !this._alone) { this._answering = true; this._waitAnswer(); }
+    if (p.kind === STEP2 && !this.synced && from === this._askedPeer && this._asking && !this._alone) { this._answering = true; this._waitAnswer(); this._tellOwed(); }
     if (p.chunks.length < count) return;
     this._parts.delete(key);
     const body = new Uint8Array(p.chunks.reduce((n, c) => n + c.length, 0));
@@ -279,11 +326,16 @@ export class JsflowProvider {
   _handle(from, kind, body) {
     try {
       if (kind === STEP1) {
-        this._reliable(from, STEP2, Y.encodeStateAsUpdate(this.doc, body));
+        const diff = Y.encodeStateAsUpdate(this.doc, body);
+        if (this.synced) this._reliable(from, STEP2, diff);
+        else { if (diff.length > NOTHING.length) this._reliable(from, UPDATE, diff); this._reliable(from, UPDATE, NOTHING); }
+        // it was syncing, and now has something I lack: ask it again
+        if (!this.synced && this._syncing.has(from) && this._lacks(body)) { this._syncing.delete(from); this._asked.delete(from); if (this._alone) this._askNow(); }
         // the exchange both ways (as y-protocols' sync does): its step 1 gets it what it lacks; mine gets me what I
         // lack, which matters when it saw me before I saw it (its updates in between went to everyone but me).
         // While syncing, only after the one peer asked has answered: a joiner downloads the document once.
-        if (!this._greeted.has(from)) { if (this.synced) this._sendStep1(from); else this._owed.add(from); }
+        if (!this._greeted.has(from)) { if (this.synced) this._sendStep1(from); }
+        if (!this.synced) this._owed.add(from);
       }
       else if (kind === STEP2) { Y.applyUpdate(this.doc, body, this); this._setSynced(); }
       else if (kind === UPDATE) { Y.applyUpdate(this.doc, body, this); this._gapCheck(from); }

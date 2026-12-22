@@ -52,16 +52,18 @@ new EditorView({
 | `channel` | `13` | The app channel (0–13) the provider uses for everything. Keep your own messages on other channels. |
 | `awareness` | a new one | An existing y-protocols `Awareness` for this document. One the provider creates is destroyed with it. To reconnect (`destroy()`, `room.leave()`, a new `join()` and provider), give the new provider the same `Awareness`: a new one starts its clock at 0, and the others ignore it until it passes the old one. |
 | `resyncMs` | `15000` | How often each peer compares state with one random peer (±20 %), to repair updates lost on the way. |
-| `leaveHoldMs` | `5000` | How long an unreachable peer's cursor stays before it is removed. A phone page that is briefly hidden keeps its cursor; a closed tab's cursor also stays this long. |
-| `syncTimeoutMs` | `3000` | How long to wait for one peer's answer before asking the next. A large document arrives in parts, and each part starts the wait again. It is also how long a peer with nobody else in the room waits before `synced`. |
+| `leaveHoldMs` | `5000` | How long an unreachable peer's cursor stays before it is removed. A phone page that is briefly hidden keeps its cursor. With jsflow-sdk 1.2 or later it counts from the loss: the SDK reports a quiet peer after its own hold (`holdMs`, 2 s by default) and says how long that was (`unreachableMs`), and the provider waits only the rest. A peer that left (its `leave()`, a closed tab) is removed at once. With earlier SDKs it counts from the SDK's report, and a closed tab's cursor also stays this long. |
+| `syncTimeoutMs` | `3000` | How long to wait for one peer's answer before asking the next. A large document arrives in parts, and each part starts the wait again. It is also how long a peer waits before `synced` when nobody else is in the room, or when everyone else is still syncing too (several people opening a new, empty document together). |
 
 - `provider.synced` is `true` once a peer's copy of the document has been applied. It is also `true` when the
-  room had no one else after `syncTimeoutMs`, or once every peer was asked and none answered.
+  room had no one else after `syncTimeoutMs`, or only peers that were still syncing themselves, or once every peer
+  was asked and none answered.
 - `provider.on('synced', f)` / `provider.off('synced', f)`: fires once, when `synced` turns true.
 - `provider.awareness`: the y-protocols `Awareness` to hand to your editor binding.
 - `provider.destroy()`: removes your cursor at the others at once while the page is live, stops syncing and
   detaches from the room. The room stays joined. Called as the page unloads (a closed tab, a reload), its removal
-  goes down with the page, and the others drop your cursor after `leaveHoldMs`.
+  goes down with the page, and the others drop your cursor after `leaveHoldMs` (at once with jsflow-sdk 1.2 or
+  later, which tells them you left).
 
 ## How it syncs
 
@@ -74,8 +76,11 @@ new EditorView({
   what is missing at once. The periodic exchange (`resyncMs`) covers what nothing else notices, such as a lost
   deletion or a lost last update.
 - **Awareness.** Each peer sends only its own state. A peer that calls `destroy()` in a live page disappears at
-  once. One that becomes unreachable disappears after `leaveHoldMs`, and so does a page that closes or reloads: its
-  last messages go down with it, so the others see it go quiet (about `leaveHoldMs` plus half a second).
+  once. One that becomes unreachable disappears `leaveHoldMs` after it was lost (with jsflow-sdk 1.2 or later; with
+  earlier SDKs, `leaveHoldMs` after the SDK reports it). A page that closes or reloads disappears at once with
+  jsflow-sdk 1.2 or later, which reports the peer as left. A browser whose last window closes may not get that
+  report out: it is a loss like any other. With earlier SDKs a closed page's last messages go down with it, so the
+  others see it go quiet (about `leaveHoldMs` plus half a second).
 
 ## Keeping documents
 

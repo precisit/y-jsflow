@@ -1,0 +1,12 @@
+{
+  "projectTitle": "y-jsflow",
+  "description": "A Yjs provider for jsflow: it syncs a Y.Doc and its awareness (cursors, names, selections) between the peers in a jsflow room, peer to peer, with no document server.",
+  "excludeFolders": ["node_modules", "test"],
+  "rules": [
+    "Install with npm install y-jsflow yjs y-protocols jsflow-sdk. Yjs and y-protocols are peer dependencies; jsflow-sdk is what joins the room.",
+    "Join the room yourself with jsflow-sdk (await join({ app, room })) and pass it to new JsflowProvider(room, doc). Keys, tickets, region and room.leave() stay with your code.",
+    "Use one JsflowProvider per Y.Doc. For two documents, use two rooms, or two providers on different channels.",
+    "Any Yjs editor binding works with provider.awareness, for example y-codemirror.next with CodeMirror 6.",
+    "When the page is done with the document, call provider.destroy(), then room.leave()."
+  ]
+}

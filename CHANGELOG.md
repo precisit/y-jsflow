@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.2.1] - 2026-12-22
+
+Under the npm tag `latest`. It works with jsflow-sdk 1.1 and later, as 0.2.0 did.
+
+- `synced` no longer turns true on an empty document because the peer it asked was itself still syncing (two people
+  opening a document at about the same time). Such a peer now says so, and the provider goes on to the next one, or
+  waits for it. An app that puts a template into an empty document on `synced` could add it to the real one.
+- The cost: people who open a new, empty document together are `synced` `syncTimeoutMs` (3 s by default) after
+  they first reach one another, 4 to 5 s after joining in a test with five browsers. A person alone always waited
+  `syncTimeoutMs`; people together, until now, one round trip.
+- The fix works fully between peers that both run this version. An earlier version, asked while it syncs, still answers
+  as before.
+- On the wire: a peer that is still syncing answers a sync step 1 with an update (what it has, if anything) and then an
+  empty update (`0x13 00 00`), both sent reliably, instead of a step 2. The empty one means "I am syncing too, ask
+  someone else". Message kinds and formats are unchanged, and earlier versions just apply both.
+
+## [0.2.0] - 2026-11-27
+
+Under the npm tag `latest` (`npm install y-jsflow`). The code is 0.2.0-rc.2's, and the changes are those listed for
+rc.1 and rc.2 below: with jsflow-sdk 1.2.0 or later, a peer that left the room (its `leave()`, a closed tab) loses its
+cursor at once, and a lost peer's cursor goes `leaveHoldMs` after the loss rather than after the SDK reports it. With
+jsflow-sdk 1.1 it works as 0.1.2 did.
+
+## [0.2.0-rc.2] - 2026-11-27
+
+The second release candidate for 0.2.0, for jsflow-sdk 1.2.0-rc.2 (npm `next`). Earlier SDKs work as with 0.2.0-rc.1.
+
+- With jsflow-sdk 1.2.0-rc.2 or later, `leaveHoldMs` counts from the loss: a lost peer's cursor is removed
+  `leaveHoldMs` after it went out of reach, not `leaveHoldMs` after the SDK reports it (which comes after the SDK's
+  own hold, `holdMs`, 2 s by default). The SDK's `'peer'` down says how long that was (`unreachableMs`); the provider
+  waits the rest, or nothing once it has passed. A browser whose last window closed (a loss, not a leave) has its
+  cursor removed when it was with jsflow-sdk 1.1, no longer 2 s later. Earlier SDKs give no such field: counted
+  from the report, as before.
+- The README and types say so.
+
+## [0.2.0-rc.1] - 2026-11-26
+
+The release candidate for 0.2.0, for jsflow-sdk 1.2.0-rc.1 (npm `next`). Earlier SDKs work as with 0.1.2.
+
+
+- A peer that left the room (its `leave()`, or a tab closed), as jsflow-sdk 1.2 reports it (`'peer'` down with
+  `{ why: 'left' }`), has its cursor and state removed at once rather than after `leaveHoldMs`. This also ends a hold
+  already running for it. Every other down is held as before. With jsflow-sdk 1.1 nothing changes: it gives no
+  reason.
+- The README and types say so (`leaveHoldMs`, `destroy()`, Awareness).
+
 ## [0.1.2] - 2026-11-23
 
 - A phone page hidden for a few seconds (BYE on hide, the room `away`) is seen again at once when it is shown. The

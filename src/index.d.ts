@@ -21,7 +21,7 @@ export interface JsflowProviderOptions {
   awareness?: Awareness;
   /** How often (ms, ±20 %) the provider compares state with one random peer, to repair lost updates. Default 15000. */
   resyncMs?: number;
-  /** How long (ms) a peer that became unreachable keeps its awareness entries (cursor, name). Default 5000. */
+  /** How long (ms) a peer that became unreachable keeps its awareness entries (cursor, name). Default 5000. With jsflow-sdk 1.2 or later it counts from the loss (the 'peer' event's `unreachableMs`, the SDK's own hold, is part of it), and a peer reported as left (`why: 'left'`) loses them at once. */
   leaveHoldMs?: number;
   /** How long (ms) to wait for one peer's answer before asking the next, counted from the last part of it received (a large document arrives in parts); also how long an empty room waits before 'synced'. Default 3000. */
   syncTimeoutMs?: number;
@@ -42,12 +42,13 @@ export class JsflowProvider {
   readonly awareness: Awareness;
   readonly channel: number;
   /**
-   * true once a peer's copy of the document has been applied; also once the room had no one else after syncTimeoutMs,
+   * true once a peer's copy of the document has been applied; also once the room had no one else after syncTimeoutMs, or
+   * only peers that were still syncing themselves,
    * or every reachable peer was asked and none answered (none runs the provider). It never turns false again.
    */
   readonly synced: boolean;
   on(ev: 'synced', f: (synced: true) => void): this;
   off(ev: 'synced', f: (synced: true) => void): this;
-  /** Removes my awareness state at the others (at once in a live page; as the page unloads, the removal goes down with it and they drop it after leaveHoldMs), stops syncing and detaches. The room stays joined: call room.leave() yourself. */
+  /** Removes my awareness state at the others (at once in a live page; as the page unloads, the removal goes down with it and they drop it after leaveHoldMs, or at once with jsflow-sdk 1.2 or later), stops syncing and detaches. The room stays joined: call room.leave() yourself. */
   destroy(): void;
 }

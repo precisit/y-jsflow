@@ -10,14 +10,14 @@ export class Hub {
   delay() { const [a, b] = this.delayMs; return a + (b - a) * this.rand(); }
   join() {
     const r = new FakeRoom(this, this.next++);
-    for (const o of this.rooms.values()) { o._emit('peer', r.id, true); }
-    this.rooms.set(r.id, r);
+    this.rooms.set(r.id, r);                                   // in peers() by the time its event fires, as in the SDK
+    for (const o of this.rooms.values()) if (o !== r) o._emit('peer', r.id, true);
     for (const o of this.rooms.values()) if (o !== r) r._emit('peer', o.id, true);
     return r;
   }
-  remove(r) {
+  remove(r, why = 'lost') {
     if (!this.rooms.delete(r.id)) return;
-    for (const o of this.rooms.values()) o._emit('peer', r.id, false);
+    for (const o of this.rooms.values()) o._emit('peer', r.id, false, { why });
   }
   deliver(from, to, data, info) {
     const r = this.rooms.get(to);
