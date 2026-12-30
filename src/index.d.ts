@@ -45,10 +45,18 @@ export class JsflowProvider {
    * true once a peer's copy of the document has been applied; also once the room had no one else after syncTimeoutMs, or
    * only peers that were still syncing themselves,
    * or every reachable peer was asked and none answered (none runs the provider). It never turns false again.
+   * It stays false while there is a document but every copy of it was refused: see 'refused'.
    */
   readonly synced: boolean;
   on(ev: 'synced', f: (synced: true) => void): this;
   off(ev: 'synced', f: (synced: true) => void): this;
+  /**
+   * What a peer sent was refused: 'too_deep', a value with arrays and objects nested deeper than 200 levels. While not `synced`: nobody's copy of the
+   * document could be taken, so it only looks empty; `synced` follows once the value is gone. While `synced`: that peer's changes no longer arrive.
+   * Said once, and again only if it happens after a later 'synced'. @since 0.2.2
+   */
+  on(ev: 'refused', f: (info: { peer: number; reason: 'too_deep' }) => void): this;
+  off(ev: 'refused', f: (info: { peer: number; reason: 'too_deep' }) => void): this;
   /** Removes my awareness state at the others (at once in a live page; as the page unloads, the removal goes down with it and they drop it after leaveHoldMs, or at once with jsflow-sdk 1.2 or later), stops syncing and detaches. The room stays joined: call room.leave() yourself. */
   destroy(): void;
 }

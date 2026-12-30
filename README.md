@@ -59,6 +59,9 @@ new EditorView({
   room had no one else after `syncTimeoutMs`, or only peers that were still syncing themselves, or once every peer
   was asked and none answered.
 - `provider.on('synced', f)` / `provider.off('synced', f)`: fires once, when `synced` turns true.
+- `provider.on('refused', f)` / `off`: `f({ peer, reason })`, once, when what a peer sent was refused. The only `reason` is
+  `'too_deep'` (see Limits). While `synced` is `false`, it means that there is a document but nobody's copy could be taken:
+  show that, don't treat the document as empty. `synced` follows once the value is gone.
 - `provider.awareness`: the y-protocols `Awareness` to hand to your editor binding.
 - `provider.destroy()`: removes your cursor at the others at once while the page is live, stops syncing and
   detaches from the room. The room stays joined. Called as the page unloads (a closed tab, a reload), its removal
@@ -75,12 +78,12 @@ new EditorView({
 - **Repair.** Yjs notices when an update arrives before one it depends on, and the provider asks that peer for
   what is missing at once. The periodic exchange (`resyncMs`) covers what nothing else notices, such as a lost
   deletion or a lost last update.
-- **Awareness.** Each peer sends only its own state. A peer that calls `destroy()` in a live page disappears at
-  once. One that becomes unreachable disappears `leaveHoldMs` after it was lost (with jsflow-sdk 1.2 or later; with
-  earlier SDKs, `leaveHoldMs` after the SDK reports it). A page that closes or reloads disappears at once with
-  jsflow-sdk 1.2 or later, which reports the peer as left. A browser whose last window closes may not get that
-  report out: it is a loss like any other. With earlier SDKs a closed page's last messages go down with it, so the
-  others see it go quiet (about `leaveHoldMs` plus half a second).
+- **Awareness.** Each peer sends only its own state. The others show it while that peer is in `room.peers()`, and for
+  `leaveHoldMs` after it was lost (with jsflow-sdk 1.2 or later; with earlier SDKs, `leaveHoldMs` after the SDK
+  reports it). A peer that calls `destroy()` in a live page disappears at once. A page that closes or reloads
+  disappears at once with jsflow-sdk 1.2 or later, which reports the peer as left. A browser whose last window closes
+  may not get that report out: it is a loss like any other. With earlier SDKs a closed page's last messages go down
+  with it, so the others see it go quiet (about `leaveHoldMs` plus half a second).
 
 ## Keeping documents
 
@@ -105,6 +108,13 @@ on only where you keep it:
 - If the one peer sending a joiner the document becomes unreachable partway and stays away longer than
   `syncTimeoutMs`, with no other peer in the room, the joiner reports `synced` with what it has. The rest arrives
   when that peer is back.
+- One value may hold arrays and objects nested up to 200 levels deep (JSON inside a `Y.Map` or `Y.Array`; shared types inside
+  one another don't count). The others refuse an update with a deeper one, and what its author changes later doesn't reach
+  them either: check such data before you store it. Somebody who joins a document that already holds a deeper
+  value gets none of it, and is not `synced`, until the value is removed; `'refused'` says why. To remove it, delete it in
+  a copy that still opens, with an origin that your `UndoManager` doesn't track
+  (`doc.transact(() => map.delete(key), 'repair')`): a delete that can be undone keeps the value in that copy until its
+  page is loaded again. (From Yjs 13.6.9 on; with an older one there is no limit.)
 - Keep an awareness state under about 1 KB, so that it travels as one datagram.
 
 ## Licence

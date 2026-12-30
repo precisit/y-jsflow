@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.2.2] - 2026-12-30
+
+Under the npm tag `latest`. It works with jsflow-sdk 1.1 and later, as 0.2.1 did.
+
+- **A page that wakes up is up to date at once.** A laptop or phone that had slept, and was linked again within 2 seconds,
+  showed the document as it was before for up to 18 seconds: its room does not report so short a gap, so the provider did
+  not ask for what it had missed. It now asks as soon as the room is connected again.
+- **A last change that got lost is made up for sooner.** A peer that learns from another's regular check that it lacks
+  something asks for it at once, not at its own next check.
+- **The cursor of a page that is hidden, or gone, stays away.** On desktop Safari a hidden page lost its cursor at the others
+  after `leaveHoldMs`, but its next renewal (every 15 seconds) brought it back for about 30 seconds more. After a crash or
+  a closed tab, a cursor message that was still on its way could do the same. A cursor is now shown only while its peer is
+  in the room, and for `leaveHoldMs` after a loss. One that arrives before its peer is shown with the peer, up to half a
+  second later than before. It is the version of whoever sees the cursor that counts, so update every page.
+- A provider in a room that stays open for days no longer keeps a small note of every visitor who has left.
+- **A limit on nested values: 200 levels.** Yjs decodes arrays and objects inside one another by recursion, so from some
+  thousand levels on one browser took an update that another one dropped. An update with a deeper value is now refused by
+  every peer alike, before any of it is stored (README, Limits).
+  **If a document already holds a deeper value,** put there with an earlier version, somebody who joins now gets none of
+  the document until that value is removed. They are not `synced` meanwhile, so an app does not take the document for an
+  empty one and put its template into it.
+- **New: `provider.on('refused', ({ peer, reason }) => …)`** says why, once: `reason` is `'too_deep'`. Also when a peer
+  that is `synced` refuses a later change. The console names it once for each peer.
+
 ## [0.2.1] - 2026-12-22
 
 Under the npm tag `latest`. It works with jsflow-sdk 1.1 and later, as 0.2.0 did.
@@ -51,15 +75,14 @@ The release candidate for 0.2.0, for jsflow-sdk 1.2.0-rc.1 (npm `next`). Earlier
 - A phone page hidden for a few seconds (BYE on hide, the room `away`) is seen again at once when it is shown. The
   others drop its cursor after `leaveHoldMs`. But a page hidden for less than the mesh's 20 s dead window keeps its
   links, so its own room reports no peer going down or coming up, and 0.1.1's resend on a peer coming up never ran.
-  The cursor came back at its next change or at y-protocols' 15 s renewal: 11.6 s in a published example
-  (jsflow-demos DR3 part 3). On `connected` after `away`, the provider now sends its state to every peer again.
+  The cursor came back at its next change or at y-protocols' 15 s renewal: 11.6 s in a published example.
+  On `connected` after `away`, the provider now sends its state to every peer again.
 
 ## [0.1.1] - 2026-11-23
 
 - A peer back after its `leaveHoldMs` ran out (a phone page hidden longer than that, a dropped link) is seen again
   at once. Its awareness clock is forgotten with its entries: y-protocols keeps a removed client's clock and takes
-  only a higher one, so its resent state was ignored until its next change, up to 15 s on an idle page (jsflow-demos
-  DR3).
+  only a higher one, so its resent state was ignored until its next change, up to 15 s on an idle page.
 - A page back as a new peer within `leaveHoldMs` (offline and back, the same `Awareness`) keeps its cursor: the old
   peer's hold running out no longer removes it.
 - The README: to reconnect, give the new provider the same `Awareness`.
